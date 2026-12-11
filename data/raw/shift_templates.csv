@@ -1,0 +1,9 @@
+shift_id,contract,start_hour,end_hour,unpaid_break_hour,paid_hours
+FT_E,full_time,8,17,12,8
+FT_M,full_time,9,18,13,8
+FT_L,full_time,10,19,14,8
+FT_A,full_time,13,22,17,8
+PT_AM,part_time,9,13,,4
+PT_MID,part_time,11,15,,4
+PT_PM,part_time,14,18,,4
+PT_EVE,part_time,18,22,,4
