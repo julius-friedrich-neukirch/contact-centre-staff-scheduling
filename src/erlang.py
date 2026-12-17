@@ -1,6 +1,6 @@
 """Erlang C (M/M/N) queueing model: service level and required agents.
 
-Refactored from the validated prototype (``prototype/roster_ip_prototype.py``).
+Shared by the requirement step, the roster scoring and the dashboard.
 Known value used in the tests: 300 calls/h, 330 s AHT, 80/20 target -> 33 agents.
 """
 from __future__ import annotations
@@ -64,7 +64,7 @@ def rostered_requirement(required_productive: int, shrinkage: float) -> int:
     """Agents to roster so that ``required_productive`` are on the phones after shrinkage.
 
     An integer requirement is used on purpose: a fractional one caused service-level misses
-    in the prototype tests.
+    in our early tests.
     """
     return int(math.ceil(required_productive / (1 - shrinkage) - 1e-9))
 

@@ -16,9 +16,14 @@ DB_DIR = ROOT / "db"
 DB_PATH = DB_DIR / "roster.db"
 
 OPEN_HOURS = list(range(8, 22))          # interval start hours 08:00 ... 21:00
-TRAIN_END = "2025-12-31"                 # forecast models are trained on 2025
-TEST_START = "2026-01-01"                # and tested on Jan-Oct 2026
+SELECT_TRAIN_END = "2025-09-30"          # model selection: fit on Jan-Sep 2025 ...
+VALID_START = "2025-10-01"               # ... and compare the models on Oct-Dec 2025
+TRAIN_END = "2025-12-31"                 # the final models are refitted on all of 2025
+TEST_START = "2026-01-01"                # and tested once on Jan-Oct 2026
 SHORTFALL_PENALTY_RM = 500.0             # cost per uncovered agent-hour in the optimiser
+FT_SHIFT_HOURS = 8                       # paid hours of one full-time shift
+ON_COST_FACTOR = 1.15                    # employer on-costs: EPF 13% + SOCSO/EIS ~2%
+EVENING_AFTER = 19                       # a shift ending after 19:00 needs evening-available agents
 
 DOSM_API = "https://api.data.gov.my/data-catalogue"
 

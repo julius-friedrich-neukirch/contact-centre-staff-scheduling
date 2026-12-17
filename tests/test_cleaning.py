@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from src import cleaning
-from src.config import OPEN_HOURS, RAW_DIR
+from src.config import OPEN_HOURS, RAW_DIR, SELECT_TRAIN_END
 
 
 @pytest.fixture(scope="module")
@@ -45,3 +45,10 @@ def test_imputed_values_are_plausible(cleaned):
     typical = clean[clean["calls_imputed"] == 0].groupby("hour")["calls_offered"].quantile([0.0, 1.0]).unstack()
     for r in imp.itertuples():
         assert typical.loc[r.hour, 0.0] * 0.5 <= r.calls_offered <= typical.loc[r.hour, 1.0] * 1.5
+
+
+def test_imputation_profile_ignores_later_data(cleaned):
+    _, clean, _, _ = cleaned
+    later = clean.copy()
+    later.loc[later["date"] > SELECT_TRAIN_END, "calls_offered"] = 1
+    pd.testing.assert_series_equal(cleaning.intraday_profile(clean), cleaning.intraday_profile(later))

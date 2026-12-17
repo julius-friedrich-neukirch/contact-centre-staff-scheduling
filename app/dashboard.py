@@ -10,6 +10,7 @@ What-if page solves an optimisation, and only for the one week the user picks.
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src import database, erlang, optimisation  # noqa: E402
-from src.config import DB_PATH, TEST_START, load_policy  # noqa: E402
+from src.config import DB_PATH, FT_SHIFT_HOURS, ON_COST_FACTOR, TEST_START, load_policy  # noqa: E402
 
 st.set_page_config(page_title="Contact-centre staffing", layout="wide")
 
@@ -113,6 +114,7 @@ if not DB_PATH.exists():
 POLICY = load_policy()
 WEEKLY = q("SELECT * FROM roster_weekly")
 WEEKS = sorted(WEEKLY["week_start"].unique())
+PAY = q("SELECT * FROM pay_model_scenarios").set_index(["pay_model", "roster"])
 TOT = WEEKLY.groupby("scenario").agg(cost=("cost_rm", "sum"), sl=("hours_meeting_sl_pct", "mean"),
                                      abandoned=("abandoned", "sum"), aband_cost=("abandon_cost_rm", "sum"))
 
@@ -184,8 +186,9 @@ def page_overview() -> None:
         f"{peak:02d}:00 on an average weekday the centre needs about **{wk.loc[peak, 'needed']:.0f}** agents "
         f"on the phones but has ~{wk.loc[peak, 'legacy']:.0f}. In the evenings it has far more than it needs. "
         f"The problem is **when** the agents work, not how many there are. Over the {len(WEEKS)}-week test "
-        f"period the optimised roster (page 4) cuts labour cost by "
-        f"**{1 - fc.cost / legacy.cost:.1%}** and abandoned calls by **{1 - fc.abandoned / legacy.abandoned:.0%}**.")
+        f"period the optimised roster (page 4) cuts abandoned calls by "
+        f"**{1 - fc.abandoned / legacy.abandoned:.0%}**. It also cuts labour cost by "
+        f"**{1 - fc.cost / legacy.cost:.1%}**, provided full-timers are paid for the hours they are rostered.")
 
 
 # =====================================================================================
@@ -193,7 +196,8 @@ def page_overview() -> None:
 # =====================================================================================
 def page_forecast() -> None:
     st.title("How many calls will we get?")
-    st.caption("Three methods were trained on 2025 and tested on Jan-Oct 2026, one hour at a time.")
+    st.caption("Three methods were compared on Oct-Dec 2025 after training on Jan-Sep 2025. They were then refitted "
+               "on all of 2025 and tested on Jan-Oct 2026, one hour at a time.")
     met = q("SELECT * FROM forecast_metrics")
     best = q("SELECT model FROM model_choice")["model"].iloc[0]
 
@@ -205,6 +209,9 @@ def page_forecast() -> None:
     tbl = tbl.sort_values(tbl.columns[2])
     st.subheader("Test-set accuracy (Jan-Oct 2026)")
     st.dataframe(tbl.round(2), width="stretch")
+    val = met[met["scope"] == "validation"].set_index("model")["mape"].sort_values()
+    st.caption("The model was chosen on the validation period, not on the test set above. Validation MAPE, Oct-Dec "
+               "2025: " + ", ".join(f"{MODEL_LABEL[m]} {v:.1f}%" for m, v in val.items()) + ".")
 
     fcs = q("SELECT * FROM forecasts")
     fcs["datetime"] = pd.to_datetime(fcs["datetime"])
@@ -265,7 +272,7 @@ def page_forecast() -> None:
     nv = met[(met["model"] == "seasonal_naive") & (met["scope"] == "overall")].iloc[0]
     trend = q("SELECT multiplier FROM demand_effects WHERE feature LIKE 'Trend%'")["multiplier"].iloc[0]
     takeaway(
-        f"The calendar regression forecasts hourly calls to within **{b.mape:.1f}%** on average, against "
+        f"The calendar regression forecasts hourly calls with an average error (MAPE) of **{b.mape:.1f}%**, against "
         f"{nv.mape:.1f}% for the simple 'same as last week' rule. It works because demand follows the calendar, "
         f"and the calendar is known in advance: public holidays cut calls by about 60%, the day after a holiday "
         f"adds ~30%, billing days 1-5 add ~20% and campaigns ~35%. Demand also grows ~{(trend - 1) * 100:.1f}% a "
@@ -341,7 +348,7 @@ def page_requirement() -> None:
 def page_roster() -> None:
     st.title("The optimised weekly roster")
     st.caption("Integer programming (PuLP/CBC) chooses how many agents start each of 8 shift patterns each day, "
-               "at minimum labour cost, subject to coverage, headcount, contracts and the 30% part-time cap. "
+               "at minimum labour cost, subject to coverage, headcount, weekend and evening availability, contracts and the 30% part-time cap. "
                "The roster is planned on the **forecast** and scored on the calls that **actually** arrived.")
     leg, fc, pf = TOT.loc["legacy"], TOT.loc["forecast"], TOT.loc["perfect_foresight"]
     st.subheader(f"All {len(WEEKS)} test weeks (Jan-Oct 2026)")
@@ -352,6 +359,29 @@ def page_roster() -> None:
                 delta_color="inverse")
     c[3].metric("Gap to perfect foresight", f"{fc.cost / pf.cost - 1:+.1%} cost",
                 f"{fc.sl - pf.sl:+.1f} pp service", delta_color="off")
+
+    st.subheader("Does the saving survive fixed salaries?")
+    st.caption("The figures above pay full-timers for the hours they are rostered. With fixed monthly "
+               "salaries (agents.csv plus 15% on-costs) the full-time bill is the same every week, so the rosters were "
+               "optimised again on that basis.")
+    names = {"legacy": "Legacy, extra hours at part-time rate", "buffer_0%": "Optimised, no buffer",
+             "buffer_3%": "Optimised, 3% buffer", "buffer_4%": "Optimised, 4% buffer", "buffer_5%": "Optimised, 5% buffer", "buffer_10%": "Optimised, 10% buffer"}
+    pay = PAY.loc["fixed_salary"].copy()
+    pay["total"] = pay["cost_rm"] + pay["abandon_cost_rm"]
+    st.dataframe(pd.DataFrame({
+        "Roster (fixed full-time salaries)": [names[i] for i in pay.index],
+        "Labour cost (RM)": pay["cost_rm"].map("{:,.0f}".format).values,
+        "Hours meeting 80/20": pay["hours_meeting_sl_pct"].map("{:.1f}%".format).values,
+        "Abandoned calls": pay["abandoned"].map("{:,.0f}".format).values,
+        "Labour + abandoned calls (RM)": pay["total"].map("{:,.0f}".format).values}), width="stretch", hide_index=True)
+    l0, b5 = pay.loc["legacy"], pay.loc["buffer_5%"]
+    contract_hours = q("SELECT n_ft FROM workforce")["n_ft"].iloc[0] * POLICY.ft_shifts_per_week * FT_SHIFT_HOURS
+    over = (WEEKLY.loc[WEEKLY["scenario"] == "legacy", "paid_hours"] > contract_hours).sum()
+    per_call = (b5.cost_rm - l0.cost_rm) / (l0.abandoned - b5.abandoned)
+    st.caption(f"With fixed salaries the 5% buffer roster costs {b5.cost_rm / l0.cost_rm - 1:+.1%} labour against the "
+               f"legacy roster, and {b5.total / l0.total - 1:+.1%} once abandoned calls are "
+               f"priced at RM{POLICY.abandon_cost_rm:.2f}. Each avoided abandoned call then costs RM{per_call:.2f}. "
+               f"The legacy roster needs more full-time hours than the contracts contain in {over} of {len(WEEKS)} weeks.")
 
     w = WEEKLY.copy()
     fig = go.Figure()
@@ -437,9 +467,10 @@ def page_roster() -> None:
 
     takeaway(
         f"Planned from the forecast, the optimised roster costs **{1 - fc.cost / leg.cost:.1%} less** than the flat "
-        f"roster and raises the share of hours meeting 80/20 from **{leg.sl:.0f}% to {fc.sl:.0f}%**. Abandoned calls "
+        f"roster if full-timers are paid for rostered hours. With fixed salaries that labour saving disappears, and "
+        f"what remains is the service. It raises the share of hours meeting 80/20 from **{leg.sl:.0f}% to {fc.sl:.0f}%**. Abandoned calls "
         f"fall by {1 - fc.abandoned / leg.abandoned:.0%}, about {rm(leg.aband_cost - fc.aband_cost)} of avoided "
-        f"repeat-call cost on top of the wage saving. It does this by starting full-timers at staggered times, "
+        f"repeat-call cost. It does this by starting full-timers at staggered times, "
         f"adding 4-hour part-time blocks over the peaks and thinning out the evenings. With perfect knowledge of "
         f"demand, {pf.sl:.1f}% of hours would meet the target. The {pf.sl - fc.sl:.0f}-point gap is the price of "
         f"forecast error, and a small safety buffer closes most of it (page 5).")
@@ -450,7 +481,8 @@ def page_roster() -> None:
 # =====================================================================================
 @st.cache_data(show_spinner=False, max_entries=64)
 def what_if(week: str, sl_target: float, threshold: int, shrinkage: float, pt_cap: float, n_ft: int, n_pt: int,
-            aht_change: float, buffer: float) -> dict:
+            aht_change: float, buffer: float, salaried: bool, ft_rate: float, pt_rate: float,
+            ft_weekly_salary: float) -> dict:
     """Re-plan one week under changed assumptions and score it (plus the legacy roster) on actuals."""
     clean = clean_data().copy()
     calls, aht, _ = planning_inputs()
@@ -458,8 +490,8 @@ def what_if(week: str, sl_target: float, threshold: int, shrinkage: float, pt_ca
     aht = aht * (1 + aht_change)
     policy = POLICY.with_changes(sl_target=sl_target, sl_threshold_sec=threshold, shrinkage=shrinkage,
                                  max_pt_share=pt_cap)
-    wf0 = optimisation.Workforce.from_agents(q("SELECT * FROM agents"))
-    wf = optimisation.Workforce(n_ft, n_pt, wf0.ft_rate, wf0.pt_rate)
+    wf = replace(optimisation.Workforce.from_agents(q("SELECT * FROM agents")), n_ft=n_ft, n_pt=n_pt, ft_rate=ft_rate,
+                 pt_rate=pt_rate, ft_weekly_salary=ft_weekly_salary, ft_salaried=salaried)
     shifts = q("SELECT * FROM shift_templates")
     summ, hourly, _ = optimisation.plan_and_score_week(week, clean, calls, aht, shifts, policy, wf, buffer)
     lg_hourly, lg = optimisation.legacy_week(clean[clean["date"].isin(optimisation.week_dates(week))], policy, wf)
@@ -487,12 +519,25 @@ def page_whatif() -> None:
         n_pt = c3.slider("Part-time headcount", 0, 50, int(wf0.n_pt), 5)
         buffer = c3.slider("Forecast safety buffer", 0.0, 0.15, 0.0, 0.01, format="%.2f",
                            help="plan for this much more than the forecast")
+        c1, c2, c3 = st.columns(3)
+        salaried = c1.radio("Full-timers are paid", ["for hours rostered", "a fixed salary"],
+                            help="With a fixed salary the monthly pay is due whether the shifts are used or not") == "a fixed salary"
+        wage_source = c2.radio("Full-time wage from", ["agent file", "DOSM open data"],
+                               help="DOSM: clerical median wage from the live API, plus 15% on-costs")
+        growth = c3.slider("Wage growth, % (DOSM clerical median)", 0.0, 10.0, 0.0, 0.1,
+                           help=f"DOSM clerical wages grew {wf0.dosm_growth_latest:.1%} last year and "
+                                f"{wf0.dosm_growth_average:.1%} a year over ten years") / 100
         st.form_submit_button("Re-solve this week", type="primary")
+    ft_rate = (wf0.dosm_loaded_hourly_rm if wage_source == "DOSM open data" else wf0.ft_rate) * (1 + growth)
+    pt_rate = wf0.pt_rate * (1 + growth)
+    salary = (wf0.dosm_clerical_median_rm * ON_COST_FACTOR * 12 / 52 if wage_source == "DOSM open data"
+              else wf0.ft_weekly_salary) * (1 + growth)
 
     base = what_if(week, POLICY.sl_target, int(POLICY.sl_threshold_sec), POLICY.shrinkage, POLICY.max_pt_share,
-                   int(wf0.n_ft), int(wf0.n_pt), 0.0, 0.0)
+                   int(wf0.n_ft), int(wf0.n_pt), 0.0, 0.0, False, float(wf0.ft_rate), float(wf0.pt_rate), float(wf0.ft_weekly_salary))
     with st.spinner("Solving the integer program..."):
-        res = what_if(week, sl_target, threshold, shrinkage, pt_cap, n_ft, n_pt, aht_change, buffer)
+        res = what_if(week, sl_target, threshold, shrinkage, pt_cap, n_ft, n_pt, aht_change, buffer,
+                      salaried, float(ft_rate), float(pt_rate), float(salary))
     o, b, lg = res["opt"], base["opt"], res["legacy"]
     c = st.columns(5)
     c[0].metric("Labour cost (optimised)", rm(o["cost_rm"]), delta(o["cost_rm"] - b["cost_rm"], "{:+,.0f} RM"),
@@ -505,7 +550,8 @@ def page_whatif() -> None:
     c[4].metric("Shortfall (agent-hours)", f"{o['shortfall_agent_hours']:.0f}",
                 help="hours the optimiser could not cover with the available headcount")
     st.caption(f"Solver status: {o['status']} · {o['ft_shifts']} FT + {o['pt_shifts']} PT shifts · part-time "
-               f"{o['pt_hours_share']:.0%} of paid hours · legacy cost {rm(lg['cost_rm'])}")
+               f"{o['pt_hours_share']:.0%} of paid hours · legacy cost {rm(lg['cost_rm'])} · "
+               f"rates RM{ft_rate:.2f} and RM{pt_rate:.2f} an hour")
 
     h = res["hourly"].copy()
     h["label"] = pd.to_datetime(h["datetime"]).dt.strftime("%a %H:00")
@@ -562,7 +608,8 @@ def page_whatif() -> None:
     takeaway(
         f"Planning for a **5% forecast buffer** costs {rm(b5.cost_rm - fc.cost)} more over {len(WEEKS)} weeks "
         f"(+{b5.cost_rm / fc.cost - 1:.1%}) and lifts the hours meeting 80/20 from {fc.sl:.0f}% to "
-        f"{b5.hours_meeting_sl_pct:.0f}%, while staying {1 - b5.cost_rm / leg.cost:.1%} cheaper than today's roster. "
+        f"{b5.hours_meeting_sl_pct:.0f}%, while staying {1 - b5.cost_rm / leg.cost:.1%} cheaper than today's roster if "
+        f"full-timers are paid for rostered hours. "
         f"Raising the target itself from 80% to 90% would cost a further {rm(f90.cost_rm - f80.cost_rm)} "
         f"(+{f90.cost_rm / f80.cost_rm - 1:.0%}). Use the sliders to test policy before committing to it, for "
         f"example how much a 10% cut in handle time is worth, or how many part-timers the centre really needs.")
@@ -577,12 +624,11 @@ def page_data() -> None:
     src = q("SELECT * FROM data_sources")
     desc = {
         "dosm_wages": "DOSM Salaries & Wages Survey (wages_occupation): labour cost basis",
-        "dosm_cpi": "DOSM headline CPI (cpi_headline): wage-inflation context",
         "dosm_labour_force": "DOSM Labour Force Survey (lfs_month): labour-market tightness",
         "raw_hourly": "Synthetic hourly operations data (documented business rules, seed 42)",
         "agents": "Synthetic agent master list (115 agents)",
         "shift_templates": "Allowed shift patterns (decision options)",
-        "cost_parameters": "Policy assumptions (Employment Act 1955, company rules)",
+        "cost_parameters": "Policy and cost assumptions (company rules)",
         "holidays": "Kuala Lumpur public holidays 2025-2026 (real)",
     }
     src["description"] = src["table_name"].map(desc)
@@ -595,6 +641,12 @@ def page_data() -> None:
         f"workers is **RM{wf.dosm_clerical_median_rm:,.0f}**. Adding 15% employer on-costs (EPF 13% + SOCSO/EIS) "
         f"over 208 paid hours gives **RM{wf.dosm_loaded_hourly_rm:.2f}/h**, which matches the average full-time "
         f"agent cost in the data (RM{wf.ft_rate:.2f}/h). Part-time agents cost RM{wf.pt_rate:.2f}/h.")
+    ws = q("SELECT * FROM wage_scenarios WHERE roster = 'recommended'").set_index("scenario")
+    st.markdown(
+        f"**What wage growth does to the budget.** The DOSM clerical median grew {wf.dosm_growth_latest:.1%} last year "
+        f"and {wf.dosm_growth_average:.1%} a year over ten years. One more year at those rates takes the recommended "
+        f"roster (5% buffer) from {rm(ws.cost_rm['dosm_median'])} to {rm(ws.cost_rm['dosm_average_growth'])} or "
+        f"{rm(ws.cost_rm['dosm_latest_growth'])} over the same {int(ws.weeks.iloc[0])} weeks.")
     c1, c2 = st.columns(2)
     with c1:
         wages = q("SELECT year, occupation, wages_median FROM dosm_wages WHERE occupation IN ('clerical','overall')")
@@ -634,11 +686,15 @@ def page_data() -> None:
     st.markdown("""
 - The hourly call data is **synthetic**, built from the rules above, because no public hourly contact-centre data
   exists for Malaysia. The method transfers directly to the company's real ACD export.
+- The generator uses the same calendar effects that the Poisson regression estimates, so the forecast error here is
+  a best case. Real calls would be harder to predict.
+- The labour saving assumes full-timers are paid for the hours they are rostered. With fixed salaries it disappears
+  and only the service gain remains (page 4).
 - Erlang C ignores abandonment and so slightly overstates the agents needed (a conservative bias).
 - Handle time is planned at its 2025 hourly average. Full-time and part-time costs are averages across skill levels.
 - Campaign days are treated as known in advance. Unplanned outages would not be, and would need a reactive plan.
-- The model chooses **how many** agents work each shift, not **who**. Assigning named agents (with their
-  weekend/evening availability) is a natural extension.
+- The model chooses **how many** agents work each shift, not **who**. It respects how many agents are available at
+  weekends and in the evening in total, but whether named agents can fill the plan still has to be checked.
 """)
     with st.expander("Cost and policy parameters (cost_parameters.csv)"):
         st.dataframe(q("SELECT * FROM cost_parameters"), width="stretch", hide_index=True)

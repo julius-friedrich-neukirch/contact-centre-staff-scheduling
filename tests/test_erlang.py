@@ -5,7 +5,7 @@ from src import erlang
 
 
 def test_known_requirement_300_calls():
-    # validated in the prototype: 300 calls/h, 330 s AHT, 80/20 -> 33 productive agents
+    # known value: 300 calls/h, 330 s AHT, 80/20 -> 33 productive agents
     assert erlang.required_agents(300, 330, 0.80, 20) == 33
 
 

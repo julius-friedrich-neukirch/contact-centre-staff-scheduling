@@ -1,6 +1,6 @@
 """Model 3: weekly roster by integer programming (PuLP + CBC), and its evaluation.
 
-Refactored from the validated prototype. For one week (7 days x 14 open hours):
+For one week (7 days x 14 open hours):
 
     decision    x[d, s] >= 0 integer   agents working shift template s on day d
                 u[d, h] >= 0           uncovered agent-hours (shortfall), penalised
@@ -9,11 +9,18 @@ Refactored from the validated prototype. For one week (7 days x 14 open hours):
                 sum_{s in FT} x[d, s] <= N_FT,  sum_{s in PT} x[d, s] <= N_PT    every day
                 sum_{d, s in FT} x[d, s] <= N_FT * 5                (FT contract shifts/week)
                 sum_{d, s in PT} x[d, s] <= N_PT * 6                (PT contract shifts/week)
+                agents per day <= agents available at weekends / in the evening    (agents.csv)
                 PT paid hours <= 30% of all paid hours              (company policy)
 
 c_s = paid hours x average loaded hourly rate of the contract type, R = rostered requirement
 from Erlang C, P = RM500 per agent-hour. A shift "covers" an hour if the hour is inside the
 shift and is not its unpaid break hour.
+
+Full-time pay can be costed in two ways (``Workforce.ft_salaried``):
+
+    hours rostered   full-timers are paid for the shifts they are given (the base case)
+    fixed salary     the monthly salaries are paid whatever the roster looks like, so only
+                     part-time hours can still change the labour cost
 
 The roster is planned on a requirement (from forecast or actual calls) and always *scored*
 on the actual calls of that week.
@@ -21,31 +28,62 @@ on the actual calls of that week.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 import pulp
 
 from . import erlang
-from .config import OPEN_HOURS, SHORTFALL_PENALTY_RM, Policy
+from .config import EVENING_AFTER, FT_SHIFT_HOURS, ON_COST_FACTOR, OPEN_HOURS, SHORTFALL_PENALTY_RM, Policy
+
+TIE_BREAK_RM_PER_HOUR = 0.01     # salaried full-timers: avoids rostering people for nothing
 
 
 @dataclass
 class Workforce:
-    """Headcount and average loaded hourly cost per contract type."""
+    """Headcount, pay and availability per contract type.
+
+    ``ft_salaried`` switches full-time pay from hours rostered to the fixed monthly salaries.
+    Hours beyond the full-time contract (only the legacy roster needs them) are then priced at the
+    part-time rate, the cheapest way to cover them.
+    ``available`` holds the share of agents per contract that can work weekends, evenings or both.
+    """
 
     n_ft: int
     n_pt: int
     ft_rate: float
     pt_rate: float
+    ft_weekly_salary: float = 0.0            # salary incl. on-costs of one full-timer per week
+    ft_salaried: bool = False
+    available: dict[tuple[str, str], float] = field(default_factory=dict)
 
     @classmethod
     def from_agents(cls, agents: pd.DataFrame) -> "Workforce":
         ft = agents[agents["contract"] == "full_time"]
         pt = agents[agents["contract"] == "part_time"]
+        available = {}
+        for contract, g in (("full_time", ft), ("part_time", pt)):
+            weekend, evening = g["weekend_available"] == 1, g["evening_available"] == 1
+            available[contract, "weekend"] = float(weekend.mean())
+            available[contract, "evening"] = float(evening.mean())
+            available[contract, "both"] = float((weekend & evening).mean())
         return cls(len(ft), len(pt), float(ft["loaded_hourly_cost_rm"].mean()),
-                   float(pt["loaded_hourly_cost_rm"].mean()))
+                   float(pt["loaded_hourly_cost_rm"].mean()),
+                   float(ft["monthly_base_rm"].mean() * ON_COST_FACTOR * 12 / 52), available=available)
+
+    def cap(self, contract: str, when: str) -> int:
+        """Agents of a contract type available at weekends, in the evening or both."""
+        n = self.n_ft if contract == "full_time" else self.n_pt
+        return round(n * self.available.get((contract, when), 1.0))
+
+
+def labour_cost(ft_hours: float, pt_hours: float, policy: Policy, wf: Workforce) -> float:
+    """Weekly labour cost in RM of the given paid hours under the workforce's pay model."""
+    if not wf.ft_salaried:
+        return ft_hours * wf.ft_rate + pt_hours * wf.pt_rate
+    extra = max(0.0, ft_hours - wf.n_ft * policy.ft_shifts_per_week * FT_SHIFT_HOURS)
+    return wf.n_ft * wf.ft_weekly_salary + (extra + pt_hours) * wf.pt_rate
 
 
 def coverage_matrix(shifts: pd.DataFrame) -> pd.DataFrame:
@@ -100,7 +138,9 @@ def solve_week(req: pd.DataFrame, shifts: pd.DataFrame, policy: Policy, wf: Work
     sid = list(shifts["shift_id"])
     contract = dict(zip(shifts["shift_id"], shifts["contract"]))
     hours = dict(zip(shifts["shift_id"], shifts["paid_hours"]))
-    rate = {s: hours[s] * (wf.ft_rate if contract[s] == "full_time" else wf.pt_rate) for s in sid}
+    ends = dict(zip(shifts["shift_id"], shifts["end_hour"]))
+    ft_rate = TIE_BREAK_RM_PER_HOUR if wf.ft_salaried else wf.ft_rate      # a salary is already paid
+    rate = {s: hours[s] * (ft_rate if contract[s] == "full_time" else wf.pt_rate) for s in sid}
     ft = [s for s in sid if contract[s] == "full_time"]
     pt = [s for s in sid if contract[s] == "part_time"]
 
@@ -114,8 +154,12 @@ def solve_week(req: pd.DataFrame, shifts: pd.DataFrame, policy: Policy, wf: Work
         m += (pulp.lpSum(x[r.date, s] for s in sid if cover.at[s, r.hour])
               + short[r.date, r.hour] >= int(r.req_rostered))
     for d in days:
-        m += pulp.lpSum(x[d, s] for s in ft) <= wf.n_ft
-        m += pulp.lpSum(x[d, s] for s in pt) <= wf.n_pt
+        weekend = pd.Timestamp(d).day_of_week >= 5
+        for kind, group in (("full_time", ft), ("part_time", pt)):
+            evening = [s for s in group if ends[s] > EVENING_AFTER]
+            m += pulp.lpSum(x[d, s] for s in group) <= (wf.cap(kind, "weekend") if weekend else
+                                                        wf.n_ft if kind == "full_time" else wf.n_pt)
+            m += pulp.lpSum(x[d, s] for s in evening) <= wf.cap(kind, "both" if weekend else "evening")
     m += pulp.lpSum(x[d, s] for d in days for s in ft) <= wf.n_ft * policy.ft_shifts_per_week
     m += pulp.lpSum(x[d, s] for d in days for s in pt) <= wf.n_pt * policy.pt_shifts_per_week
     m += (pulp.lpSum(x[d, s] * hours[s] for d in days for s in pt)
@@ -135,7 +179,7 @@ def solve_week(req: pd.DataFrame, shifts: pd.DataFrame, policy: Policy, wf: Work
         "status": pulp.LpStatus[m.status],
         "shifts": shift_rows,
         "coverage": cov,
-        "cost_rm": float(sum(val[k] * rate[k[1]] for k in x)),
+        "cost_rm": float(labour_cost(paid - pt_paid, pt_paid, policy, wf)),
         "paid_hours": float(paid),
         "ft_shifts": int(sum(val[d, s] for d in days for s in ft)),
         "pt_shifts": int(sum(val[d, s] for d in days for s in pt)),
@@ -174,7 +218,7 @@ def legacy_week(actual: pd.DataFrame, policy: Policy, wf: Workforce) -> tuple[pd
     out["meets_sl"] = (out["service_level"] >= policy.sl_target - 1e-9).astype(int)
     out["abandoned"] = [erlang.abandoned_calls(c, s) for c, s in zip(out["actual_calls"], out["service_level"])]
     paid = float(out["rostered"].sum())
-    summary = {"status": "Legacy", "cost_rm": paid * wf.ft_rate, "paid_hours": paid,
+    summary = {"status": "Legacy", "cost_rm": labour_cost(paid, 0.0, policy, wf), "paid_hours": paid,
                "ft_shifts": int(round(paid / 8)), "pt_shifts": 0, "pt_hours_share": 0.0,
                "shortfall_agent_hours": 0.0, "solve_sec": 0.0}
     return out, summary

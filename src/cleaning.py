@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from .config import OPEN_HOURS
+from .config import OPEN_HOURS, SELECT_TRAIN_END
 
 AHT_UNIT_ERROR_THRESHOLD = 1000      # seconds; real AHT is about 235-450 s
 AHT_VALID_RANGE = (150, 600)         # plausibility range after cleaning
@@ -18,9 +18,13 @@ def _log(entries: list, check: str, found: int, action: str, before: int, after:
                     "action": action, "rows_before": int(before), "rows_after": int(after)})
 
 
-def intraday_profile(df: pd.DataFrame) -> pd.Series:
-    """Average share of a day's calls that arrives in each hour (sums to 1)."""
-    ok = df.dropna(subset=["calls_offered"])
+def intraday_profile(df: pd.DataFrame, fit_end: str = SELECT_TRAIN_END) -> pd.Series:
+    """Average share of a day's calls that arrives in each hour (sums to 1).
+
+    Only rows up to ``fit_end`` are used, so nothing from the validation or test period leaks
+    into the imputed values.
+    """
+    ok = df[df["date"] <= fit_end].dropna(subset=["calls_offered"])
     daily = ok.groupby("date")["calls_offered"].transform("sum")
     share = (ok["calls_offered"] / daily).groupby(ok["hour"]).mean()
     return share / share.sum()

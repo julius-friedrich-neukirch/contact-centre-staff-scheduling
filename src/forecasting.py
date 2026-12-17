@@ -1,6 +1,8 @@
 """Model 1: hourly call-volume forecasting.
 
-Train on 2025, test on Jan-Oct 2026. Three methods are compared:
+Model selection: fit on Jan-Sep 2025, compare on Oct-Dec 2025 (validation). The chosen model is
+then refitted on all of 2025 and scored once on Jan-Oct 2026, which plays no part in the choice.
+Three methods are compared:
 
 * ``seasonal_naive``   baseline: same hour one week earlier.
 * ``holt_winters``     Holt-Winters (additive damped trend, multiplicative weekly season) on
@@ -27,7 +29,7 @@ import statsmodels.api as sm
 import statsmodels.formula.api as smf
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
-from .config import TEST_START, TRAIN_END
+from .config import SELECT_TRAIN_END, TEST_START, TRAIN_END, VALID_START
 
 MODEL_LABELS = {
     "seasonal_naive": "Seasonal naive (same hour last week)",
@@ -124,26 +126,40 @@ def metrics(actual: pd.Series, forecast: pd.Series) -> dict[str, float]:
     }
 
 
-def run_forecasts(clean: pd.DataFrame) -> dict[str, pd.DataFrame]:
-    """Fit all models, forecast the 2026 test period and score them.
+def predict_all(df: pd.DataFrame, train: pd.DataFrame, test: pd.DataFrame) -> tuple[dict[str, pd.Series], object]:
+    """Fit the three models on ``train`` and forecast ``test``. Returns (forecasts, fitted GLM)."""
+    glm = fit_poisson_glm(train)
+    return {
+        "seasonal_naive": seasonal_naive(df, test),
+        "holt_winters": holt_winters(df, test, hourly_profile(train)),
+        "poisson_glm": pd.Series(glm.predict(test), index=test.index),
+    }, glm
 
-    Returns a dict with ``forecasts`` (long format), ``metrics`` (overall, daily totals and
-    per hour), ``effects`` (GLM multipliers), ``aht_profile`` (forecast AHT by hour) and
+
+def validate_models(df: pd.DataFrame) -> pd.DataFrame:
+    """Score every model on Oct-Dec 2025 after fitting on Jan-Sep 2025 (used to pick the model)."""
+    train = df[df["date"] <= SELECT_TRAIN_END]
+    valid = df[(df["date"] >= VALID_START) & (df["date"] <= TRAIN_END)]
+    preds, _ = predict_all(df[df["date"] <= TRAIN_END], train, valid)
+    return pd.DataFrame([{"model": m, "scope": "validation", **metrics(valid["calls_offered"], fc)}
+                         for m, fc in preds.items()])
+
+
+def run_forecasts(clean: pd.DataFrame) -> dict[str, pd.DataFrame]:
+    """Choose the model on the validation period, refit on 2025 and score on the 2026 test period.
+
+    Returns a dict with ``forecasts`` (long format), ``metrics`` (validation, then test:
+    overall, daily totals and per hour), ``effects`` (GLM multipliers), ``aht_profile`` (forecast AHT by hour) and
     ``best_model`` (one-row frame with the model chosen for rostering).
     """
     df = add_features(clean)
     train, test = split(df)
-    profile = hourly_profile(train)
-
-    glm = fit_poisson_glm(train)
-    preds = {
-        "seasonal_naive": seasonal_naive(df, test),
-        "holt_winters": holt_winters(df, test, profile),
-        "poisson_glm": pd.Series(glm.predict(test), index=test.index),
-    }
+    validation = validate_models(df)
+    best = validation.set_index("model")["mape"].idxmin()      # the test period is not used here
+    preds, glm = predict_all(df, train, test)
 
     long = []
-    rows = []
+    rows = validation.to_dict("records")
     for model, fc in preds.items():
         part = test[["datetime", "date", "hour", "calls_offered"]].rename(columns={"calls_offered": "actual_calls"})
         part = part.assign(model=model, split="test", forecast_calls=fc.values)
@@ -158,12 +174,13 @@ def run_forecasts(clean: pd.DataFrame) -> dict[str, pd.DataFrame]:
     met = pd.DataFrame(rows)
 
     overall = met[met["scope"] == "overall"].set_index("model")
-    best = overall["mape"].idxmin()
     aht = train.groupby("hour")["avg_handle_time_sec"].mean().rename("aht_forecast_sec").reset_index()
     return {
         "forecasts": forecasts,
         "metrics": met,
         "effects": glm_effects(glm),
         "aht_profile": aht,
-        "best_model": pd.DataFrame([{"model": best, "mape": overall.loc[best, "mape"]}]),
+        "best_model": pd.DataFrame([{
+            "model": best, "mape": overall.loc[best, "mape"],
+            "validation_mape": validation.set_index("model").loc[best, "mape"]}]),
     }

@@ -2,7 +2,6 @@
 
 DOSM / data.gov.my endpoints used (no API key needed):
   * ``wages_occupation`` - Salaries & Wages Survey, median wage by occupation (labour cost)
-  * ``cpi_headline``     - Consumer Price Index (wage-inflation adjustment)
   * ``lfs_month``        - Labour Force Survey (labour-market tightness)
 
 If the API cannot be reached the committed copies in ``data/raw/`` are used, so the project
@@ -51,21 +50,6 @@ def fetch_wages(use_api: bool = True) -> tuple[pd.DataFrame, str]:
     return pd.read_csv(RAW_DIR / "dosm_wages_by_occupation.csv"), "csv"
 
 
-def fetch_cpi(use_api: bool = True) -> tuple[pd.DataFrame, str]:
-    """Monthly headline CPI (2010 = 100) from 2018 onwards."""
-    if use_api:
-        try:
-            df = _fetch_dosm("cpi_headline")
-            df = df[df["division"] == "overall"].copy()
-            df["month"] = pd.to_datetime(df["date"]).dt.strftime("%Y-%m")
-            df = df.rename(columns={"index": "cpi_overall_2010eq100"})
-            df = df[df["month"] >= "2018-01"][["month", "cpi_overall_2010eq100"]]
-            return df.sort_values("month").reset_index(drop=True), "api"
-        except Exception as exc:
-            log.warning("DOSM CPI API failed (%s); using CSV fallback", exc)
-    return pd.read_csv(RAW_DIR / "dosm_cpi_monthly.csv"), "csv"
-
-
 def fetch_labour_force(use_api: bool = True) -> tuple[pd.DataFrame, str]:
     """Monthly unemployment and participation rate (%) from 2018 onwards."""
     if use_api:
@@ -95,8 +79,7 @@ def retrieve_all(use_api: bool = True) -> tuple[dict[str, pd.DataFrame], pd.Data
     """Load every input. Returns (tables, sources) where ``sources`` logs where each came from."""
     tables = load_raw_files()
     sources = []
-    for name, fetch in [("dosm_wages", fetch_wages), ("dosm_cpi", fetch_cpi),
-                        ("dosm_labour_force", fetch_labour_force)]:
+    for name, fetch in [("dosm_wages", fetch_wages), ("dosm_labour_force", fetch_labour_force)]:
         df, src = fetch(use_api)
         tables[name] = df
         sources.append({"table": name, "source": src, "rows": len(df),
@@ -119,4 +102,14 @@ def clerical_wage_cost(wages: pd.DataFrame, on_cost: float = 1.15, paid_hours_pe
         "year": int(latest["year"]),
         "median_monthly_rm": float(latest["wages_median"]),
         "loaded_hourly_rm": float(latest["wages_median"]) * on_cost / paid_hours_per_month,
+    }
+
+
+def clerical_wage_growth(wages: pd.DataFrame, years: int = 10) -> dict:
+    """Yearly growth of the DOSM clerical median wage: latest year and ``years``-year average."""
+    med = wages[wages["occupation"] == "clerical"].set_index("year")["wages_median"].astype(float)
+    last = int(med.index.max())
+    return {
+        "latest": float(med[last] / med[last - 1] - 1),
+        "average": float((med[last] / med[last - years]) ** (1 / years) - 1),
     }

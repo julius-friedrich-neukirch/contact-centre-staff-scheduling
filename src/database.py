@@ -47,7 +47,6 @@ CREATE TABLE IF NOT EXISTS cost_parameters (parameter TEXT PRIMARY KEY, value RE
 CREATE TABLE IF NOT EXISTS dosm_wages (
     year INTEGER, occupation TEXT, recipients_000 REAL, wages_mean REAL, wages_median REAL,
     PRIMARY KEY (year, occupation));
-CREATE TABLE IF NOT EXISTS dosm_cpi (month TEXT PRIMARY KEY, cpi_overall_2010eq100 REAL);
 CREATE TABLE IF NOT EXISTS dosm_labour_force (
     month TEXT PRIMARY KEY, unemployment_rate REAL, participation_rate REAL);
 
@@ -68,10 +67,11 @@ CREATE TABLE IF NOT EXISTS forecast_metrics (
 CREATE TABLE IF NOT EXISTS demand_effects (
     feature TEXT PRIMARY KEY, multiplier REAL, ci_low REAL, ci_high REAL, p_value REAL);
 CREATE TABLE IF NOT EXISTS aht_profile (hour INTEGER PRIMARY KEY, aht_forecast_sec REAL);
-CREATE TABLE IF NOT EXISTS model_choice (model TEXT, mape REAL);
+CREATE TABLE IF NOT EXISTS model_choice (model TEXT, mape REAL, validation_mape REAL);
 CREATE TABLE IF NOT EXISTS workforce (
-    n_ft INTEGER, n_pt INTEGER, ft_rate REAL, pt_rate REAL,
-    dosm_year INTEGER, dosm_clerical_median_rm REAL, dosm_loaded_hourly_rm REAL);
+    n_ft INTEGER, n_pt INTEGER, ft_rate REAL, pt_rate REAL, ft_weekly_salary REAL,
+    dosm_year INTEGER, dosm_clerical_median_rm REAL, dosm_loaded_hourly_rm REAL,
+    dosm_growth_latest REAL, dosm_growth_average REAL);
 
 -- model 2: Erlang C staffing requirement ---------------------------------------------
 CREATE TABLE IF NOT EXISTS requirements (
@@ -100,6 +100,15 @@ CREATE TABLE IF NOT EXISTS whatif_frontier (
 CREATE TABLE IF NOT EXISTS buffer_sensitivity (
     forecast_buffer REAL PRIMARY KEY, weeks INTEGER, cost_rm REAL,
     hours_meeting_sl_pct REAL, abandoned REAL);
+
+-- what-if: how full-timers are paid, and what DOSM wage data does to the labour cost ----
+CREATE TABLE IF NOT EXISTS pay_model_scenarios (
+    pay_model TEXT, roster TEXT, weeks INTEGER, cost_rm REAL, hours_meeting_sl_pct REAL,
+    abandoned REAL, abandon_cost_rm REAL, ft_shifts_per_week REAL, pt_shifts_per_week REAL,
+    PRIMARY KEY (pay_model, roster));
+CREATE TABLE IF NOT EXISTS wage_scenarios (
+    scenario TEXT, roster TEXT, ft_rate REAL, pt_rate REAL, wage_growth REAL, weeks INTEGER,
+    cost_rm REAL, PRIMARY KEY (scenario, roster));
 """
 
 

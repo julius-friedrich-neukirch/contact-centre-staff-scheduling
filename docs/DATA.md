@@ -7,13 +7,12 @@
 | `contact_centre_hourly_raw.csv` | Synthetic (student-built) | `scripts/generate_contact_centre_data.py`, seed 42 | Core operational data: hourly demand, handling time and legacy staffing. No public Malaysian hourly call-centre data exists, so it is generated from documented business rules (allowed by the brief) |
 | `agents.csv` | Synthetic | same script | Workforce supply and cost (115 agents) |
 | `shift_templates.csv` | Synthetic | same script | Allowed shift patterns: the decision options for the optimiser |
-| `cost_parameters.csv` | Policy assumptions | same script; Employment Act 1955 multipliers, minimum wage RM1,700 (Feb 2025) | Constraints and costs for the model |
+| `cost_parameters.csv` | Policy assumptions | same script; service target, shrinkage, part-time cap, contract shifts, abandonment cost | Every policy number the models use |
 | `kl_public_holidays_2025_2026.csv` | Real | Kuala Lumpur public-holiday lists (holidaydb.com, cross-checked with officeholidays.com); replacement days included | Holidays drive demand dips and post-holiday spikes |
 | `dosm_wages_by_occupation.csv` | Real, open data | DOSM Salaries & Wages Survey via `https://api.data.gov.my/data-catalogue?id=wages_occupation` (both sexes, RM/month, 2010–2025) | Sets realistic agent labour cost: 2025 median for *clerical support workers* = RM2,693 |
-| `dosm_cpi_monthly.csv` | Real, open data | DOSM CPI headline via `?id=cpi_headline` (2010 = 100), 2018–Oct 2026 | Wage-inflation adjustment for cost projections |
 | `dosm_labour_force_monthly.csv` | Real, open data | DOSM Labour Force Survey via `?id=lfs_month`, 2018–Sep 2026 | Labour-market tightness (about 3% unemployment), which supports the hiring/part-time discussion |
 
-The DOSM files were retrieved on 25 Nov 2026 and checked row by row against the live API (counts and value checksums matched). The project code should re-fetch them live, with these CSVs as a fallback.
+The DOSM files were retrieved on 25 Nov 2026 and checked row by row against the live API (counts and value checksums matched). The project code re-fetches them live, with these CSVs as a fallback.
 
 ## Business rules behind the synthetic data
 
@@ -35,7 +34,7 @@ The DOSM files were retrieved on 25 Nov 2026 and checked row by row against the 
 | Issue | Count | Suggested fix |
 |---|---|---|
 | Exact duplicate rows (double export) | 25 | `drop_duplicates()` |
-| Missing `calls_offered` (logging outage) | 56 | Impute from the same weekday and hour in neighbouring weeks |
+| Missing `calls_offered` (logging outage) | 56 | Scale the same day's calls by the intraday profile of Jan-Sep 2025 |
 | `avg_handle_time_sec` in the wrong unit (×60) | 28 | Values > 1000 → divide by 60 |
 
 ## Column dictionary: `contact_centre_hourly_raw.csv`
@@ -56,7 +55,7 @@ The DOSM files were retrieved on 25 Nov 2026 and checked row by row against the 
 ## `agents.csv`
 
 agent_id, contract (full_time/part_time), skill_level, monthly_base_rm (FT only), loaded_hourly_cost_rm, max_hours_per_week, weekend_available, evening_available, tenure_months.
-The availability flags are for an optional extension (assigning named agents to shifts). The core model uses headcounts and average costs.
+The model uses the availability flags in total, as a cap on how many agents it can roster at weekends and on shifts ending after 19:00 (weekend: 58 FT / 25 PT, weekday evening: 38 / 25, weekend evening: 25 / 21). It does not assign named agents. The fixed-salary scenario uses `monthly_base_rm` plus 15% on-costs; the hourly scenario uses the average `loaded_hourly_cost_rm`.
 
 ## `shift_templates.csv`
 
