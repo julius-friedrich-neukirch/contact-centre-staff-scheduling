@@ -1,10 +1,8 @@
 # Assignment brief (verbatim): Python Group Project
 
 ## Tasks
-
-1. You are required to form a group of maximum of 3 person
-2. Each group must identify a realistic problem within a department of a company, such as Human Resources, Sales, Procurement, Quality, Investment or Administration.
-3. Each group must develop an analytical web dashboard/model that includes:
+Each group must identify a realistic problem within a department of a company, such as Human Resources, Sales, Procurement, Quality, Investment or Administration.
+Each group must develop an analytical web dashboard/model that includes:
    * Data retrieval and Data cleaning, processing and analysis using Pandas.
    * Data storage using SQLite3 through Python's sqlite3 module.
    * Development of at least one quantitative model to support the analytical dashboard
