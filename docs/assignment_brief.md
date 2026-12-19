@@ -1,4 +1,4 @@
-# Assignment brief (verbatim): Python Group Project, 40% of marks
+# Assignment brief (verbatim): Python Group Project
 
 ## Tasks
 
