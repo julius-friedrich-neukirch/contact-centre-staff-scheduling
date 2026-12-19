@@ -1,6 +1,6 @@
 # Contact-Centre Staff Scheduling: Forecast → Erlang C → Optimised Roster
 
-Group project (SQITK 5043 Business Analytic Programming, 40%). An analytics dashboard for the Customer
+Group project for SQITK 5043 Business Analytic Programming. An analytics dashboard for the Customer
 Service / HR department of a Kuala Lumpur contact centre. It forecasts hourly call demand, converts the
 forecast into staffing requirements with Erlang C, and builds a minimum-cost weekly roster with integer
 programming that meets an 80/20 service level (80% of calls answered within 20 s).
